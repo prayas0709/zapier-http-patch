@@ -1,0 +1,91 @@
+--- /tmp/http-patch.orig.js	2026-12-11 20:18:32.840393105 +0530
++++ /tmp/http-patch.fixed.js	2026-12-11 20:18:36.050448023 +0530
+@@ -21,23 +21,35 @@
+     object.patchedByZapier = true;
+ 
+     // Proxy the request method
+-    object.request = (options, callback) => {
++    object.request = function (options, optionsOrCallback, maybeCallback) {
++      // Node also accepts http.request(url, options[, callback]). With that form the
++      // real options arrive in the second argument, so forwarding only the first one
++      // drops the method, headers, agent and timeouts and every request goes out as a
++      // bare GET. Normalise both forms before anything else reads them.
++      const urlFirst = typeof options === 'string' || options instanceof URL;
++      const requestOptions = urlFirst ? optionsOrCallback || {} : options;
++      const callback = urlFirst ? maybeCallback : optionsOrCallback;
++      const callOriginal = (cb) =>
++        urlFirst
++          ? originalRequest(options, requestOptions, cb)
++          : originalRequest(requestOptions, cb);
++
+       // `options` can be an object or a string. If options is a string, it is
+       // automatically parsed with url.parse().
+       // See https://nodejs.org/docs/latest-v14.x/api/http.html#http_http_request_options_callback
+       let requestUrl;
+       if (typeof options === 'string') {
+         requestUrl = options;
+-      } else if (typeof options.url === 'string') {
++      } else if (typeof requestOptions.url === 'string') {
+         // XXX: Somehow options.url is available for some requests although
+         // http.request doesn't really accept it. Without this else-if, many
+         // HTTP requests don't work. Should take a deeper look at this
+         // weirdness.
+-        requestUrl = options.url;
++        requestUrl = requestOptions.url;
+       } else {
+         requestUrl =
+-          options.href ||
+-          `${options.protocol || 'https:'}//${options.host}${options.path}`;
++          requestOptions.href ||
++          `${requestOptions.protocol || 'https:'}//${requestOptions.host}${requestOptions.path}`;
+       }
+ 
+       const loggerUrl =
+@@ -45,12 +57,12 @@
+ 
+       // Ignore logger requests
+       if (requestUrl.indexOf(loggerUrl) !== -1) {
+-        return originalRequest(options, callback);
++        return callOriginal(callback);
+       }
+ 
+       // Ignore requests made via the request client (z.request)
+-      if (_.get(options.headers, 'user-agent', []).indexOf('Zapier') !== -1) {
+-        return originalRequest(options, callback);
++      if (_.get(requestOptions.headers, 'user-agent', []).indexOf('Zapier') !== -1) {
++        return callOriginal(callback);
+       }
+ 
+       // Proxy the callback to get the response
+@@ -62,7 +74,7 @@
+         // Limitation: This doesn't capture the request content-type if it's set afterwards, like:
+         //   const req = https.request(options, callback);
+         //   req.setHeader('Content-Type', 'text/plain');
+-        const requestContentType = getContentType(options.headers || {});
++        const requestContentType = getContentType(requestOptions.headers || {});
+         const responseContentType = getContentType(response.headers || {});
+ 
+         const shouldIncludeRequestData =
+@@ -77,10 +89,10 @@
+             // Using a custom request_type to differentiate from z.request() since `request_via_client` is not logged in GL
+             request_type: 'patched-devplatform-outbound',
+             request_url: requestUrl,
+-            request_method: options.method || 'GET',
+-            request_headers: options.headers,
++            request_method: requestOptions.method || 'GET',
++            request_headers: requestOptions.headers,
+             request_data: shouldIncludeRequestData
+-              ? options.body || ''
++              ? requestOptions.body || ''
+               : '<unsupported format>',
+             request_via_client: false,
+             response_status_code: response.statusCode,
+@@ -132,7 +144,7 @@
+         }
+       };
+ 
+-      return originalRequest(options, newCallback);
++      return callOriginal(newCallback);
+     };
+   };
+ 
